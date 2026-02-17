@@ -1,0 +1,228 @@
+;; ==================================================
+;; RIGHT-SKEWED AGGRESSION SIMULATION
+;; ==================================================
+
+globals [
+  ;; Core system state
+  aggression-level
+  initial-aggression-level
+  aggression-change         
+
+  ;; Competing forces
+  aggression-pressure
+  deescalation-pressure
+
+  ;; Social memory
+  social-norm-strength   
+
+  ;; Right-skewed input features
+  toxicity
+  identity-attack
+  profanity
+  retweet-count
+  favorite-count
+
+  ;; Control
+  reaction-occurred?
+  retreat-counter
+  max-ticks
+]
+
+turtles-own [
+  role
+  bystander-role    ;; 0=instigator, 1=defender, 2=neutral, 3=other
+  cooldown
+]
+
+;; ==================================================
+;; REPORTERS
+;; ==================================================
+
+to-report random-pareto [alpha min-value]
+  let adjusted-min ifelse-value (min-value < 0.001) [0.001] [min-value]
+  let u random-float 1.0
+  report adjusted-min / (u ^ (1 / alpha))
+end
+
+to-report aggression-increase-factor
+  report (
+    (toxicity * 1.5) +
+    (identity-attack * 1.2) +
+    (profanity * 0.8) +
+    ((retweet-count / 20) * 0.05) +
+    ((favorite-count / 40) * 0.02)
+  )
+end
+
+to-report bystander-activation-prob
+  let severity (
+    (toxicity * 0.35) +
+    (identity-attack * 0.30) +
+    (profanity * 0.20) +
+    ((min list 1 (retweet-count / 50)) * 0.10) +
+    ((min list 1 (favorite-count / 100)) * 0.05)
+  )
+  report min list 0.8 (severity / (1 + severity))
+end
+
+;; ==================================================
+;; SETUP
+;; ==================================================
+
+to setup
+  clear-all
+  set-default-shape turtles "person"
+
+  set max-ticks 200
+  set retreat-counter 0
+  set social-norm-strength 0.3
+
+  ;; Right-skewed inputs
+  set identity-attack random-pareto 2.5 0.001
+  set profanity random-pareto 2.2 0.001
+  set toxicity random-pareto 1.8 0.001
+  set retweet-count round random-pareto 1.5 1
+  set favorite-count round random-pareto 1.26 1
+
+  ;; Initial aggression
+  let base-aggression 35
+  set initial-aggression-level base-aggression + (aggression-increase-factor * 5)
+  set aggression-level min list 100 initial-aggression-level
+  set aggression-change 0  ;; Initialize aggression change
+
+  ;; Agents
+  create-turtles 1 [
+    set role "victim"
+    set color blue
+    set size 2
+    setxy 0 0
+  ]
+
+  create-turtles 1 [
+    set role "abuser"
+    set color red
+    set size 2
+    rt random-float 360
+    fd 7
+  ]
+
+  let num-bystanders (random 10) + 8
+  create-turtles num-bystanders [
+    set role "bystander"
+    set bystander-role one-of [0 1 2 3]
+    set cooldown 0
+    set size 1.5
+    set color white
+    let angle who * 360 / num-bystanders
+    setxy (10 * cos angle) (10 * sin angle)
+  ]
+
+  reset-ticks
+end
+
+;; ==================================================
+;; GO
+;; ==================================================
+
+to go
+
+  set reaction-occurred? false
+  set aggression-pressure 0      
+  set deescalation-pressure 0
+
+  let victim one-of turtles with [role = "victim"]
+  let abuser one-of turtles with [role = "abuser"]
+  if abuser = nobody or victim = nobody [ stop ]
+
+  ;; ------------------------------
+  ;; Abuser movement
+  ;; ------------------------------
+  ask abuser [
+    face victim
+    if distance victim > 1.5 [ fd 0.15 ]
+  ]
+
+  ;; ------------------------------
+  ;; Cooldowns
+  ;; ------------------------------
+  ask turtles with [role = "bystander" and cooldown > 0] [
+    set cooldown cooldown - 1
+  ]
+
+  ;; ------------------------------
+  ;; Bystander intervention
+  ;; ------------------------------
+  if [distance victim < 8] of abuser [
+    let p-act (bystander-activation-prob + 0.05)
+    let available-bystanders turtles with [role = "bystander" and cooldown = 0]
+
+    if any? available-bystanders [
+      ask n-of (min list 5 count available-bystanders) available-bystanders [
+        if random-float 1 < p-act [
+          set reaction-occurred? true
+          set cooldown 25       
+          face victim
+          fd 0.15               
+
+          ;; Randomized effects
+          if bystander-role = 0 [
+            set color orange
+            set aggression-pressure aggression-pressure + (3 * toxicity * (0.7 + random-float 0.6))
+          ]
+          if bystander-role = 1 [
+            set color green
+            set deescalation-pressure deescalation-pressure + (4 * toxicity * (0.7 + random-float 0.6))
+            set social-norm-strength min list 1 (social-norm-strength + 0.05)
+          ]
+          if bystander-role = 2 [ set color gray ]
+          if bystander-role = 3 [ set color yellow ]
+        ]
+      ]
+    ]
+  ]
+
+  ;; ------------------------------
+  ;; Randomized baseline aggression growth
+  ;; ------------------------------
+  let random-baseline aggression-increase-factor * 0.05 * (1 - aggression-level / 100) * (0.7 + random-float 0.6)
+
+  ;; ------------------------------
+  ;; Norm-based suppression
+  ;; ------------------------------
+  set aggression-pressure aggression-pressure * (1 - social-norm-strength)
+
+  ;; ------------------------------
+  ;; Update aggression state
+  ;; ------------------------------
+  set aggression-level aggression-level + random-baseline + aggression-pressure - deescalation-pressure
+  set aggression-level max list 0 (min list 100 aggression-level)
+  set aggression-change aggression-level - initial-aggression-level
+
+  ;; ------------------------------
+  ;; Retreat logic
+  ;; ------------------------------
+  if reaction-occurred? [
+    ifelse aggression-level < initial-aggression-level [
+      set retreat-counter retreat-counter + 1
+      ask abuser [ bk 0.3 ]
+    ] [
+      set retreat-counter max list 0 (retreat-counter - 1)
+    ]
+
+    if [distance victim] of abuser > 12 [
+      print "Abuser forced to retreat by collective defense."
+      stop
+    ]
+  ]
+
+  ;; ------------------------------
+  ;; Failure & time stop
+  ;; ------------------------------
+  if aggression-level >= 100 [
+    print "Intervention failed: runaway escalation."
+    stop
+  ]
+
+  if ticks >= max-ticks [ stop ]
+  tick
+end
